@@ -41,6 +41,9 @@ public final class WebUIActivity extends Activity {
     private static final String ORIGIN_HOST = "mui.kernelsu.org";
     private static final int MAX_STDERR_CHARS = 64 * 1024;
     private static final int EXIT_DISABLED = 64;
+    /** The ksu object is injected into every frame, so frames from other sites are refused. */
+    private static final String FRAME_POLICY =
+            "frame-src 'self' data: blob:; object-src 'self' data: blob:";
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Set<Process> processes = ConcurrentHashMap.newKeySet();
@@ -127,7 +130,8 @@ public final class WebUIActivity extends Activity {
                     WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (!ORIGIN_HOST.equals(uri.getHost())) {
-                    return null;
+                    // Posted forms skip shouldOverrideUrlLoading, so remote pages stop here too.
+                    return request.isForMainFrame() ? textResponse(403, "Forbidden") : null;
                 }
                 return serveWebrootFile(uri.getPath());
             }
@@ -293,7 +297,9 @@ public final class WebUIActivity extends Activity {
         WebResourceResponse response = new WebResourceResponse(
                 mimeType(rel), "utf-8", new ByteArrayInputStream(res.stdout));
         // Always re-read from disk so module updates show up immediately.
-        response.setResponseHeaders(Map.of("Cache-Control", "no-store"));
+        response.setResponseHeaders(Map.of(
+                "Cache-Control", "no-store",
+                "Content-Security-Policy", FRAME_POLICY));
         return response;
     }
 
@@ -350,7 +356,8 @@ public final class WebUIActivity extends Activity {
         StringBuilder script = new StringBuilder();
         // Prepend to the root shell's own PATH rather than replacing it.
         script.append("export PATH=")
-                .append(SuShell.quote(moduleDir + "/bin:/data/adb/ksu/bin:/data/adb/ap/bin"))
+                .append(SuShell.quote(moduleDir
+                        + "/bin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk"))
                 .append(":\"$PATH\";");
         if (optionsJson != null && !optionsJson.isEmpty()) {
             try {
@@ -405,7 +412,8 @@ public final class WebUIActivity extends Activity {
         public void exec(String command, String optionsJson, String callback) {
             if (callback == null || callback.isEmpty()) return;
             executor.execute(() -> {
-                // No timeout: module actions can be long, and onDestroy cleans up.
+                // No timeout: commands can be long. Closing the page only stops listening, since
+                // Android does not let an app kill its root processes.
                 SuShell.Result res = SuShell.run(buildCommand(command, optionsJson), 0L, processes);
                 String js = "(function(){try{" + callback + "("
                         + res.exitCode + ","
