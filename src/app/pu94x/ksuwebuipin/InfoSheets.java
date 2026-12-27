@@ -64,8 +64,11 @@ final class InfoSheets {
             box.addView(item, Ui.fill(ThemeTokens.dp(activity, i == 0 ? 20 : 2)));
         }
 
-        TextView warning = Ui.text(activity, "Module WebUIs run with root (su). Open only modules "
-                + "you trust. Provided as is, without warranty.", 13, 400, t.onTertiaryContainer);
+        TextView warning = Ui.text(activity, "Use at your own risk. Module WebUIs and actions "
+                + "run as root and can cause bootloops, data loss, broken apps or a voided "
+                + "warranty. The developer is not responsible for any damage to your device or "
+                + "data, or for anything this app opens, runs or launches, including third-party "
+                + "modules and apps. Provided as is, without warranty.", 13, 400, t.onTertiaryContainer);
         warning.setBackground(Ui.rounded(t.tertiaryContainer, ThemeTokens.dp(activity, 20)));
         int pad = ThemeTokens.dp(activity, 16);
         warning.setPadding(pad, pad, pad, pad);

@@ -64,8 +64,11 @@ final class SetupScreen extends ScrollView {
         copy.setOnClickListener(v -> copyPackageName());
         hide.addView(copy, Ui.fill(dp(12)));
 
-        step(2, "Trusted modules only",
-                "Module WebUIs run commands as root. Provided as is, without warranty.");
+        step(2, "Use at your own risk",
+                "Module WebUIs and actions run as root and can cause bootloops, data loss or "
+                        + "broken apps. Use only modules you trust, and back up first. The "
+                        + "developer is not responsible for any damage, or for anything this app "
+                        + "opens, runs or launches. No warranty.");
 
         page.addView(new View(activity), new LinearLayout.LayoutParams(0, dp(24), 1f));
         TextView done = Ui.button(activity, t, "Continue", 0,
