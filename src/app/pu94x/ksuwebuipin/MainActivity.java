@@ -3,7 +3,6 @@ package app.pu94x.ksuwebuipin;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.content.pm.PackageInfo;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
@@ -11,7 +10,6 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -29,15 +27,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.function.Consumer;
 import org.json.JSONObject;
 
-/** Lists KernelSU modules with a WebUI and lets the user launch or pin custom shortcuts. */
-public final class MainActivity extends Activity {
+/** Lists KernelSU modules with a WebUI or an action and lets the user launch or pin them. */
+public final class MainActivity extends Activity implements ModuleCard.Listener {
 
     private static final int REQ_PICK_IMAGE = 1001;
     private static final String RELEASES_API_URL =
@@ -45,23 +44,28 @@ public final class MainActivity extends Activity {
     private static final String RELEASES_PAGE_URL =
             "https://github.com/adityaprasad502/KsuWebUIPin/releases/latest";
 
+    // Shell built-ins only: a process per line would take seconds with many modules.
     private static final String MODULES_SCAN_CMD =
-            "for d in /data/adb/modules/*; do "
-            + "[ -d \"$d/webroot\" ] && [ ! -f \"$d/disable\" ] && [ ! -f \"$d/remove\" ] || continue; "
+            "cr=$(printf '\\r'); tab=$(printf '\\t'); "
+            + "for d in /data/adb/modules/*; do "
+            + "web=0; [ -d \"$d/webroot\" ] && web=1; act=0; [ -f \"$d/action.sh\" ] && act=1; "
+            + "[ $web = 1 ] || [ $act = 1 ] || continue; "
+            + "[ ! -f \"$d/disable\" ] && [ ! -f \"$d/remove\" ] || continue; "
             + "id=${d##*/}; name=$id; ver=''; desc=''; icon=''; "
             + "if [ -f \"$d/module.prop\" ]; then "
             + "while IFS='=' read -r k v || [ -n \"$k\" ]; do "
-            + "v=$(printf '%s' \"$v\" | tr -d '\\r' | tr '\\t' ' '); "
+            + "v=${v%\"$cr\"}; v=${v//\"$tab\"/ }; "
             + "case \"$k\" in "
             + "name) name=\"$v\" ;; "
             + "version) ver=\"$v\" ;; "
             + "description) desc=\"$v\" ;; "
             + "webuiIcon) icon=\"$v\" ;; "
-            + "icon) [ -z \"$icon\" ] && icon=\"$v\" ;; "
+            + "icon|actionIcon) [ -z \"$icon\" ] && icon=\"$v\" ;; "
             + "esac; "
             + "done < \"$d/module.prop\"; "
             + "fi; "
-            + "printf '%s\\t%s\\t%s\\t%s\\t%s\\n' \"$id\" \"$name\" \"$ver\" \"$desc\" \"$icon\"; "
+            + "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "
+            + "\"$id\" \"$name\" \"$ver\" \"$desc\" \"$icon\" $web $act; "
             + "done";
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
@@ -77,8 +81,13 @@ public final class MainActivity extends Activity {
     private boolean rootGranted;
     private PinSheet pinSheet;
     private SetupScreen setup;
-    private Runnable collapseCard;
-    private final List<Consumer<Map<String, ShortcutInfo>>> cardSyncs = new ArrayList<>();
+    private final List<Module> modules = new ArrayList<>();
+    private final List<ModuleCard> cards = new ArrayList<>();
+    private final Set<String> hidden = new HashSet<>();
+    private ModuleCard openCard;
+    private FilterBar filterBar;
+    private FilterBar.Filter filter;
+    private SharedPreferences view;
     private BottomSheet sheet;
 
     @Override
@@ -100,8 +109,20 @@ public final class MainActivity extends Activity {
         page.addView(Ui.text(this, "Modules", 45, 800, t.onSurface));
         subtitle = Ui.text(this, "Scanning…", 16, 400, t.onSurfaceVariant);
         page.addView(subtitle);
+        view = getSharedPreferences("view", MODE_PRIVATE);
+        hidden.addAll(view.getStringSet("hidden", Set.of()));
+        filter = savedFilter();
+        filterBar = new FilterBar(this, t, filter, this::pickFilter);
+        // Holds its space until the first scan, so the list does not jump.
+        filterBar.setVisibility(View.INVISIBLE);
+        // Reaches both screen edges, so chips scroll out of sight rather than clip short.
+        filterBar.setPadding(dp(16), 0, dp(16), 0);
+        LinearLayout.LayoutParams filterLp = Ui.fill(dp(16));
+        filterLp.leftMargin = -dp(16);
+        filterLp.rightMargin = -dp(16);
+        page.addView(filterBar, filterLp);
         listContainer = Ui.column(this);
-        page.addView(listContainer, Ui.fill(dp(24)));
+        page.addView(listContainer, Ui.fill(dp(16)));
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
@@ -228,10 +249,11 @@ public final class MainActivity extends Activity {
             if (res.exitCode == 0) {
                 for (String line : res.stdoutText().split("\n")) {
                     String[] parts = line.split("\t", -1);
-                    if (parts.length < 5) continue;
+                    if (parts.length < 7) continue;
                     String id = parts[0];
                     items.add(new Module(id, parts[1].isEmpty() ? id : parts[1],
-                            parts[2], parts[3], loadModuleBitmap(id, parts[4])));
+                            parts[2], parts[3], loadModuleBitmap(id, parts[4]),
+                            "1".equals(parts[5]), "1".equals(parts[6])));
                 }
             }
             runOnUiThread(() -> {
@@ -243,39 +265,157 @@ public final class MainActivity extends Activity {
 
     private void renderModules(SuShell.Result res, List<Module> items) {
         loader.setVisibility(View.GONE);
-        listContainer.animate().cancel();
-        listContainer.setAlpha(1f);
-        listContainer.removeAllViews();
-        collapseCard = null;
-        cardSyncs.clear();
+        modules.clear();
+        modules.addAll(items);
         rootGranted = res.exitCode == 0;
+        if (rootGranted && !modules.isEmpty()) {
+            filterBar.setVisibility(View.VISIBLE);
+            renderList();
+            return;
+        }
+        clearList();
+        filterBar.setVisibility(View.GONE);
         if (!rootGranted) {
             subtitle.setText("Root required");
             String error = res.stderrText().trim();
             showEmptyState(R.drawable.ic_lock, "Root access needed",
                     "Grant root to app.pu94x.ksuwebuipin in your root manager, then tap Refresh."
                             + (error.isEmpty() ? "" : "\n\n" + error));
-            return;
-        }
-        if (items.isEmpty()) {
+        } else {
             subtitle.setText("0 modules");
             showEmptyState(R.drawable.ic_apps, "Nothing here yet",
-                    "No enabled modules with a WebUI were found.");
-            return;
+                    "No enabled modules with a WebUI or an action were found.");
         }
-        subtitle.setText(items.size() + (items.size() == 1 ? " WebUI ready" : " WebUIs ready"));
-        for (int i = 0; i < items.size(); i++) {
-            View card = buildModuleCard(items.get(i), i == 0, i == items.size() - 1);
-            listContainer.addView(card, Ui.fill(i == 0 ? 0 : dp(3)));
+    }
+
+    private void clearList() {
+        listContainer.animate().cancel();
+        listContainer.setAlpha(1f);
+        listContainer.removeAllViews();
+        cards.clear();
+        openCard = null;
+    }
+
+    /** Builds only the rows the current filter shows. */
+    private void renderList() {
+        clearList();
+        Map<String, ShortcutInfo> pinned = Shortcuts.pinned(this);
+        List<Module> shown = matching(filter, pinned);
+        for (int i = 0; i < shown.size(); i++) {
+            ModuleCard card = new ModuleCard(this, t, shown.get(i), filter,
+                    i == 0, i == shown.size() - 1, this);
+            cards.add(card);
+            listContainer.addView(card.view, Ui.fill(i == 0 ? 0 : dp(3)));
             float offset = dp(32);
             Spring enter = Spring.spatial(0f, p -> {
-                card.setAlpha(Math.max(0f, Math.min(1f, p)));
-                card.setTranslationY((1f - p) * offset);
+                card.view.setAlpha(Math.max(0f, Math.min(1f, p)));
+                card.view.setTranslationY((1f - p) * offset);
             });
-            card.setAlpha(0f);
-            card.postDelayed(() -> enter.to(1f), Math.min(i * 40L, 240L));
+            card.view.setAlpha(0f);
+            card.view.postDelayed(() -> enter.to(1f), Math.min(i * 40L, 240L));
         }
+        if (shown.isEmpty()) showEmptyFilter();
         syncShortcuts();
+    }
+
+    private List<Module> matching(FilterBar.Filter which, Map<String, ShortcutInfo> pinned) {
+        List<Module> result = new ArrayList<>();
+        for (Module m : modules) {
+            boolean isHidden = hidden.contains(m.id);
+            boolean match;
+            switch (which) {
+                case HIDDEN:
+                    match = isHidden;
+                    break;
+                case WEBUI:
+                    match = !isHidden && m.hasWeb;
+                    break;
+                case ACTION:
+                    match = !isHidden && m.hasAction;
+                    break;
+                case ADDED:
+                    match = !isHidden
+                            && (m.hasWeb && pinned.containsKey(Shortcuts.idFor(m.id, false))
+                            || m.hasAction && pinned.containsKey(Shortcuts.idFor(m.id, true)));
+                    break;
+                default:
+                    match = !isHidden;
+                    break;
+            }
+            if (match) result.add(m);
+        }
+        return result;
+    }
+
+    private void showEmptyFilter() {
+        String title = "Nothing here";
+        String message;
+        switch (filter) {
+            case WEBUI:
+                message = "No modules with a WebUI to show.";
+                break;
+            case ACTION:
+                message = "No modules with an action to show.";
+                break;
+            case ADDED:
+                title = "No shortcuts yet";
+                message = "Modules you add to your home screen appear here.";
+                break;
+            default:
+                message = "Every module is hidden. Bring them back from Hidden.";
+                break;
+        }
+        showEmptyState(R.drawable.ic_apps, title, message);
+        View box = listContainer.getChildAt(0);
+        box.setAlpha(0f);
+        box.animate().alpha(1f).setDuration(200).start();
+    }
+
+    private FilterBar.Filter savedFilter() {
+        String saved = view.getString("filter", "");
+        for (FilterBar.Filter value : FilterBar.Filter.values()) {
+            if (value.name().equals(saved)
+                    && (value != FilterBar.Filter.HIDDEN || !hidden.isEmpty())) {
+                return value;
+            }
+        }
+        return FilterBar.Filter.WEBUI;
+    }
+
+    private void pickFilter(FilterBar.Filter next) {
+        if (next == filter) return;
+        filter = next;
+        view.edit().putString("filter", next.name()).apply();
+        filterBar.select(next);
+        listContainer.animate().cancel();
+        listContainer.animate().alpha(0f).setDuration(90).withEndAction(this::renderList).start();
+    }
+
+    /** Chip counts and the line under the title. */
+    private void updateSummary(Map<String, ShortcutInfo> pinned) {
+        for (FilterBar.Filter value : FilterBar.Filter.values()) {
+            filterBar.count(value, matching(value, pinned).size());
+        }
+        if (loading) return;
+        int n = matching(filter, pinned).size();
+        String one = n == 1 ? "" : "s";
+        switch (filter) {
+            case WEBUI:
+                subtitle.setText(n + " WebUI" + one + " ready");
+                break;
+            case ACTION:
+                subtitle.setText(n + " action" + one + " ready");
+                break;
+            case ADDED:
+                subtitle.setText(n + " on your home screen");
+                break;
+            case HIDDEN:
+                subtitle.setText(n + " hidden");
+                break;
+            default:
+                subtitle.setText(n + " module" + one);
+                break;
+        }
     }
 
     private void showEmptyState(int iconRes, String title, String message) {
@@ -293,142 +433,6 @@ public final class MainActivity extends Activity {
         listContainer.addView(box, Ui.fill(0));
     }
 
-    /**
-     * One row of the grouped list. Tapping it expands the row to show labeled actions;
-     * only one row is open at a time.
-     */
-    private View buildModuleCard(Module m, boolean first, boolean last) {
-        LinearLayout card = Ui.column(this);
-        card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        card.setClickable(true);
-        card.setFocusable(true);
-        float outer = dp(28);
-        float inner = dp(6);
-        Spring shape = Ui.morphOnPress(card, new Ui.Surface(t.surfaceContainerHigh, t.ripple),
-                first ? outer : inner, last ? outer : inner, outer, outer);
-        LinearLayout header = Ui.row(this);
-        card.addView(header, Ui.fill(0));
-        // The module's own icon always wins; a module without one shows its shortcut's icon.
-        FrameLayout iconSlot = new FrameLayout(this);
-
-        View icon;
-        if (m.icon != null) {
-            ImageView image = new ImageView(this);
-            image.setImageBitmap(m.icon);
-            Ui.clipRounded(image, dp(18));
-            icon = image;
-        } else {
-            int[][] tones = {
-                    {t.primaryContainer, t.onPrimaryContainer},
-                    {t.secondaryContainer, t.onSecondaryContainer},
-                    {t.tertiaryContainer, t.onTertiaryContainer}};
-            int[] tone = tones[Math.floorMod(m.id.hashCode(), tones.length)];
-            int lobes = 6 + Math.floorMod(m.id.hashCode() / 3, 5);
-            icon = new Shapes.Badge(this, lobes, tone[0], tone[1], IconArt.initials(m.name), null);
-        }
-        iconSlot.addView(icon);
-        ImageView shortcutIcon = new ImageView(this);
-        Ui.clipRounded(shortcutIcon, dp(18));
-        shortcutIcon.setVisibility(View.GONE);
-        iconSlot.addView(shortcutIcon);
-        header.addView(iconSlot, new LinearLayout.LayoutParams(dp(56), dp(56)));
-
-        LinearLayout texts = Ui.column(this);
-        TextView name = Ui.text(this, m.name, 16, 700, t.onSurface);
-        name.setMaxLines(2);
-        name.setEllipsize(TextUtils.TruncateAt.END);
-        texts.addView(name);
-        String detail = !m.description.isEmpty() ? m.description : m.id;
-        TextView description = Ui.text(this, detail, 13, 400, t.onSurfaceVariant);
-        description.setMaxLines(2);
-        description.setEllipsize(TextUtils.TruncateAt.END);
-        texts.addView(description, Ui.fill(dp(2)));
-        if (!m.version.isEmpty()) {
-            TextView chip = Ui.text(this, m.version, 11, 600, t.onSecondaryContainer);
-            chip.setSingleLine(true);
-            chip.setEllipsize(TextUtils.TruncateAt.END);
-            chip.setPadding(dp(8), dp(2), dp(8), dp(2));
-            chip.setBackground(Ui.rounded(t.secondaryContainer, dp(8)));
-            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            chipLp.topMargin = dp(8);
-            texts.addView(chip, chipLp);
-        }
-        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        textLp.leftMargin = dp(16);
-        textLp.rightMargin = dp(8);
-        header.addView(texts, textLp);
-
-        ImageView chevron = new ImageView(this);
-        chevron.setImageResource(R.drawable.ic_expand);
-        chevron.setImageTintList(ColorStateList.valueOf(t.onSurfaceVariant));
-        header.addView(chevron, new LinearLayout.LayoutParams(dp(24), dp(24)));
-
-        LinearLayout actions = Ui.row(this);
-        actions.setPadding(0, dp(16), 0, 0);
-        TextView open = Ui.button(this, t, "Open", R.drawable.ic_open,
-                t.primary, t.onPrimary, 48);
-        open.setOnClickListener(v -> openWebUI(m));
-        TextView pin = Ui.button(this, t, "Add shortcut", R.drawable.ic_pin,
-                t.secondaryContainer, t.onSecondaryContainer, 48);
-        pin.setOnClickListener(v -> pinShortcut(m));
-        actions.addView(open, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        pinLp.leftMargin = dp(8);
-        actions.addView(pin, pinLp);
-        card.addView(actions, Ui.fill(0));
-
-        long[] shownIcon = {0L};
-        cardSyncs.add(pinned -> {
-            boolean added = pinned.containsKey(m.id);
-            if (added) Shortcuts.adoptModuleIcon(this, m.id, m.icon);
-            Ui.setLabel(pin, added ? "Added" : "Add shortcut",
-                    added ? R.drawable.ic_check : R.drawable.ic_pin);
-            pin.setContentDescription(added ? "Shortcut added. Edit" : "Add shortcut");
-            long stamp = added && m.icon == null
-                    ? Shortcuts.iconFile(this, m.id).lastModified() : 0L;
-            if (stamp == shownIcon[0]) return;
-            shownIcon[0] = stamp;
-            Bitmap saved = stamp != 0L ? Shortcuts.icon(this, m.id) : null;
-            // The other layer stays underneath until the fade is done, so nothing flashes.
-            if (saved != null) {
-                shortcutIcon.setImageBitmap(saved);
-                shortcutIcon.setAlpha(0f);
-                shortcutIcon.setVisibility(View.VISIBLE);
-                shortcutIcon.animate().alpha(1f).setDuration(200)
-                        .withEndAction(() -> icon.setVisibility(View.INVISIBLE)).start();
-            } else {
-                icon.setVisibility(View.VISIBLE);
-                shortcutIcon.animate().alpha(0f).setDuration(200)
-                        .withEndAction(() -> shortcutIcon.setVisibility(View.GONE)).start();
-            }
-        });
-
-        Spring reveal = Ui.reveal(actions, false);
-        Spring turn = Spring.fast(0f, p -> chevron.setRotation(180f * p));
-        card.setStateDescription("Collapsed");
-        boolean[] expanded = {false};
-        Runnable toggle = () -> {
-            expanded[0] = !expanded[0];
-            float target = expanded[0] ? 1f : 0f;
-            shape.to(target);
-            turn.to(target);
-            reveal.to(target, expanded[0] ? () -> keepAboveToolbar(card) : null);
-            card.setStateDescription(expanded[0] ? "Expanded" : "Collapsed");
-        };
-        card.setOnClickListener(v -> {
-            if (!expanded[0]) {
-                if (collapseCard != null) collapseCard.run();
-                collapseCard = toggle;
-            } else {
-                collapseCard = null;
-            }
-            toggle.run();
-        });
-        return card;
-    }
-
     private void keepAboveToolbar(View card) {
         int[] cardAt = new int[2];
         int[] toolbarAt = new int[2];
@@ -439,11 +443,17 @@ public final class MainActivity extends Activity {
     }
 
     private void syncShortcuts() {
-        if (isFinishing() || isDestroyed()) return;
+        if (isFinishing() || isDestroyed() || modules.isEmpty()) return;
         Map<String, ShortcutInfo> pinned = Shortcuts.pinned(this);
-        for (Consumer<Map<String, ShortcutInfo>> sync : cardSyncs) {
-            sync.accept(pinned);
+        // A shortcut added or removed changes which rows belong under Added.
+        if (filter == FilterBar.Filter.ADDED && matching(filter, pinned).size() != cards.size()) {
+            renderList();
+            return;
         }
+        for (ModuleCard card : cards) {
+            card.sync(pinned);
+        }
+        updateSummary(pinned);
     }
 
     /** Catches shortcuts confirmed or removed while the launcher had focus. */
@@ -462,21 +472,74 @@ public final class MainActivity extends Activity {
         listContainer.postDelayed(this::syncShortcuts, 2000);
     }
 
-    private void openWebUI(Module m) {
+    @Override
+    public void open(Module m) {
         if (isFinishing() || isDestroyed()) return;
         startActivity(WebUIActivity.launchIntent(this, m.id, m.name));
     }
 
-    private void pinShortcut(Module m) {
+    @Override
+    public void run(Module m) {
+        show(new ActionSheet(this, t, m.id, m.name, null));
+    }
+
+    @Override
+    public void pin(Module m, boolean action) {
         ShortcutManager sm = getSystemService(ShortcutManager.class);
         if (sm == null || !sm.isRequestPinShortcutSupported()) {
             Toast.makeText(this, "Launcher does not support pinned shortcuts", Toast.LENGTH_SHORT)
                     .show();
             return;
         }
-        pinSheet = new PinSheet(this, t, sm, m, Shortcuts.pinned(this).get(m.id),
+        pinSheet = new PinSheet(this, t, sm, m, action,
+                Shortcuts.pinned(this).get(Shortcuts.idFor(m.id, action)),
                 this::pickImage, this::syncShortcutsSoon);
         show(pinSheet);
+    }
+
+    @Override
+    public void toggleHidden(ModuleCard card) {
+        int index = cards.indexOf(card);
+        if (index < 0) return;
+        String id = card.module.id;
+        if (!hidden.remove(id)) hidden.add(id);
+        view.edit().putStringSet("hidden", new HashSet<>(hidden)).apply();
+        cards.remove(index);
+        if (openCard == card) openCard = null;
+        if (!cards.isEmpty()) {
+            cards.get(0).setEnds(true, cards.size() == 1);
+            // The first row has no gap above it; dropping it now avoids a jump at the end.
+            ((LinearLayout.LayoutParams) cards.get(0).view.getLayoutParams()).topMargin = 0;
+            cards.get(cards.size() - 1).setEnds(cards.size() == 1, true);
+        }
+        updateSummary(Shortcuts.pinned(this));
+        card.collapse(() -> {
+            // A rescan or filter change may have rebuilt the list in the meantime.
+            if (card.view.getParent() != listContainer) return;
+            listContainer.removeView(card.view);
+            if (!cards.isEmpty()) return;
+            if (filter == FilterBar.Filter.HIDDEN && hidden.isEmpty()) {
+                pickFilter(FilterBar.Filter.WEBUI);
+            } else {
+                renderList();
+            }
+        });
+    }
+
+    @Override
+    public void expanded(ModuleCard card, boolean expanded) {
+        if (!expanded) {
+            if (openCard == card) openCard = null;
+            return;
+        }
+        if (openCard == card) {
+            // Reported again once fully open, when its final height is known.
+            keepAboveToolbar(card.view);
+            return;
+        }
+        ModuleCard previous = openCard;
+        openCard = card;
+        if (previous != null) previous.setExpanded(false);
     }
 
     private void pickImage() {

@@ -17,6 +17,8 @@ final class ThemeTokens {
     final int onSurface;
     final int onSurfaceVariant;
     final int outlineVariant;
+    final int tertiary;
+    final int onTertiary;
     final int primary;
     final int onPrimary;
     final int primaryContainer;
@@ -38,14 +40,26 @@ final class ThemeTokens {
         int n800 = dyn(ctx, android.R.color.system_neutral1_800, 0xFF2E312F);
         int n900 = dyn(ctx, android.R.color.system_neutral1_900, 0xFF191C1A);
 
+        boolean roles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
         if (isDark) {
-            surface = blend(n900, Color.BLACK, 0.35f);
-            surfaceContainer = n900;
-            surfaceContainerHigh = blend(n900, n800, 0.45f);
-            surfaceContainerHighest = n800;
-            onSurface = n100;
-            onSurfaceVariant = dyn(ctx, android.R.color.system_neutral2_200, 0xFFC0C9C2);
-            outlineVariant = dyn(ctx, android.R.color.system_neutral2_700, 0xFF404943);
+            // Android 14 has tinted surface roles. Older versions only have the flatter
+            // neutral palette, so their containers are blended from it.
+            surface = roles ? ctx.getColor(android.R.color.system_surface_dark)
+                    : blend(n900, Color.BLACK, 0.35f);
+            surfaceContainer = roles
+                    ? ctx.getColor(android.R.color.system_surface_container_dark) : n900;
+            surfaceContainerHigh = roles
+                    ? ctx.getColor(android.R.color.system_surface_container_high_dark)
+                    : blend(n900, n800, 0.45f);
+            surfaceContainerHighest = roles
+                    ? ctx.getColor(android.R.color.system_surface_container_highest_dark) : n800;
+            onSurface = roles ? ctx.getColor(android.R.color.system_on_surface_dark) : n100;
+            onSurfaceVariant = roles
+                    ? ctx.getColor(android.R.color.system_on_surface_variant_dark)
+                    : dyn(ctx, android.R.color.system_neutral2_200, 0xFFC0C9C2);
+            outlineVariant = roles
+                    ? ctx.getColor(android.R.color.system_outline_variant_dark)
+                    : dyn(ctx, android.R.color.system_neutral2_700, 0xFF404943);
             primary = dyn(ctx, android.R.color.system_accent1_200, 0xFF7DDAAB);
             onPrimary = dyn(ctx, android.R.color.system_accent1_800, 0xFF003824);
             primaryContainer = dyn(ctx, android.R.color.system_accent1_700, 0xFF005236);
@@ -54,15 +68,27 @@ final class ThemeTokens {
             onSecondaryContainer = dyn(ctx, android.R.color.system_accent2_100, 0xFFD0E8D9);
             tertiaryContainer = dyn(ctx, android.R.color.system_accent3_700, 0xFF224C5C);
             onTertiaryContainer = dyn(ctx, android.R.color.system_accent3_100, 0xFFC0E9FD);
+            tertiary = dyn(ctx, android.R.color.system_accent3_200, 0xFFA5CCE0);
+            onTertiary = dyn(ctx, android.R.color.system_accent3_800, 0xFF073543);
             ripple = 0x1FFFFFFF;
         } else {
-            surface = blend(n10, n50, 0.4f);
-            surfaceContainer = blend(n50, n100, 0.25f);
-            surfaceContainerHigh = blend(n50, n100, 0.65f);
-            surfaceContainerHighest = n100;
-            onSurface = n900;
-            onSurfaceVariant = dyn(ctx, android.R.color.system_neutral2_700, 0xFF404943);
-            outlineVariant = dyn(ctx, android.R.color.system_neutral2_200, 0xFFC0C9C2);
+            surface = roles ? ctx.getColor(android.R.color.system_surface_light)
+                    : blend(n10, n50, 0.4f);
+            surfaceContainer = roles
+                    ? ctx.getColor(android.R.color.system_surface_container_light)
+                    : blend(n50, n100, 0.25f);
+            surfaceContainerHigh = roles
+                    ? ctx.getColor(android.R.color.system_surface_container_high_light)
+                    : blend(n50, n100, 0.65f);
+            surfaceContainerHighest = roles
+                    ? ctx.getColor(android.R.color.system_surface_container_highest_light) : n100;
+            onSurface = roles ? ctx.getColor(android.R.color.system_on_surface_light) : n900;
+            onSurfaceVariant = roles
+                    ? ctx.getColor(android.R.color.system_on_surface_variant_light)
+                    : dyn(ctx, android.R.color.system_neutral2_700, 0xFF404943);
+            outlineVariant = roles
+                    ? ctx.getColor(android.R.color.system_outline_variant_light)
+                    : dyn(ctx, android.R.color.system_neutral2_200, 0xFFC0C9C2);
             primary = dyn(ctx, android.R.color.system_accent1_600, 0xFF006C49);
             onPrimary = Color.WHITE;
             primaryContainer = dyn(ctx, android.R.color.system_accent1_100, 0xFF99F6C6);
@@ -71,6 +97,8 @@ final class ThemeTokens {
             onSecondaryContainer = dyn(ctx, android.R.color.system_accent2_900, 0xFF0B1F15);
             tertiaryContainer = dyn(ctx, android.R.color.system_accent3_100, 0xFFC0E9FD);
             onTertiaryContainer = dyn(ctx, android.R.color.system_accent3_900, 0xFF001F29);
+            tertiary = dyn(ctx, android.R.color.system_accent3_600, 0xFF3D6373);
+            onTertiary = Color.WHITE;
             ripple = 0x1A000000;
         }
     }

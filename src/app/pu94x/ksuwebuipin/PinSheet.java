@@ -2,7 +2,6 @@ package app.pu94x.ksuwebuipin;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.Bitmap;
@@ -35,6 +34,7 @@ final class PinSheet extends BottomSheet {
     private final TextView imageButton;
     private final Spring[] swatchSprings = new Spring[IconArt.PALETTE.length];
     private final Module module;
+    private final boolean action;
     private final Runnable pickImage;
     private final ShortcutInfo existing;
     private Bitmap image;
@@ -42,9 +42,10 @@ final class PinSheet extends BottomSheet {
     private int color;
 
     PinSheet(Activity activity, ThemeTokens t, ShortcutManager shortcuts, Module module,
-            ShortcutInfo existing, Runnable pickImage, Runnable onSaved) {
+            boolean action, ShortcutInfo existing, Runnable pickImage, Runnable onSaved) {
         super(activity, t);
         this.module = module;
+        this.action = action;
         this.pickImage = pickImage;
         this.existing = existing;
         image = module.icon;
@@ -54,19 +55,22 @@ final class PinSheet extends BottomSheet {
         String savedLabel = module.name;
         if (existing != null) {
             // Start from what is on the home screen now.
-            SharedPreferences saved = Shortcuts.choices(activity);
-            Bitmap icon = Shortcuts.icon(activity, module.id);
-            useImage = saved.getBoolean(module.id + ".image", useImage);
-            savedText = saved.getString(module.id + ".text", savedText);
-            color = saved.getInt(module.id + ".color", color);
+            Bitmap icon = Shortcuts.icon(activity, module.id, action);
+            useImage = Shortcuts.usesImage(activity, module.id, action, useImage);
+            savedText = Shortcuts.text(activity, module.id, action, savedText);
+            color = Shortcuts.color(activity, module.id, action, color);
             if (useImage && icon != null) image = icon;
             if (existing.getShortLabel() != null) savedLabel = existing.getShortLabel().toString();
         }
-        String action = existing == null ? "Add shortcut" : "Update shortcut";
+        String verb = existing == null ? "Add shortcut" : "Update shortcut";
 
-        TextView title = Ui.text(activity, action, 24, 700, t.onSurface);
+        TextView title = Ui.text(activity, verb, 24, 700, t.onSurface);
         title.setGravity(Gravity.CENTER);
         content.addView(title, Ui.fill(0));
+        TextView kind = Ui.text(activity, action ? "Runs the module's action" : "Opens the WebUI",
+                13, 400, t.onSurfaceVariant);
+        kind.setGravity(Gravity.CENTER);
+        content.addView(kind, Ui.fill(dp(4)));
 
         preview = new CropView(activity);
         preview.setContentDescription("Shortcut icon preview");
@@ -112,7 +116,7 @@ final class PinSheet extends BottomSheet {
         optionsShown = !useImage;
         reveal = Ui.reveal(monogramOptions, optionsShown);
 
-        TextView pin = Ui.button(activity, t, action, 0, t.primary, t.onPrimary, 56);
+        TextView pin = Ui.button(activity, t, verb, 0, t.primary, t.onPrimary, 56);
         pin.setOnClickListener(v -> {
             pin(activity, shortcuts);
             dismissAnimated();
@@ -163,10 +167,7 @@ final class PinSheet extends BottomSheet {
         float left = leading ? outer : inner;
         float right = leading ? inner : outer;
         surface.setColor(selected ? t.primary : t.surfaceContainerHighest);
-        ((android.graphics.drawable.GradientDrawable) surface.drawable.getDrawable(0))
-                .setCornerRadii(new float[] {left, left, right, right, right, right, left, left});
-        ((android.graphics.drawable.GradientDrawable) surface.drawable.getDrawable(1))
-                .setCornerRadii(new float[] {left, left, right, right, right, right, left, left});
+        surface.setSides(left, right);
         button.setTextColor(selected ? t.onPrimary : t.onSurface);
         button.setSelected(selected);
     }
@@ -228,17 +229,20 @@ final class PinSheet extends BottomSheet {
         try {
             String label = labelInput.getText().toString().trim();
             if (label.isEmpty()) label = module.name;
-            Intent launch = WebUIActivity.launchIntent(activity, module.id, label);
+            Intent launch = action
+                    ? ActionActivity.launchIntent(activity, module.id, label)
+                    : WebUIActivity.launchIntent(activity, module.id, label);
             Bitmap icon = preview.render(IconArt.SIZE);
-            ShortcutInfo info = new ShortcutInfo.Builder(activity, Shortcuts.idFor(module.id))
+            ShortcutInfo info = new ShortcutInfo.Builder(activity,
+                    Shortcuts.idFor(module.id, action))
                     .setShortLabel(label)
-                    .setLongLabel(label + " WebUI")
+                    .setLongLabel(label + (action ? " action" : " WebUI"))
                     .setIcon(Icon.createWithAdaptiveBitmap(IconArt.adaptive(icon)))
                     .setIntent(launch)
                     .build();
             String text = monogramInput.getText().toString().trim();
-            Shortcuts.save(activity, module.id, icon, useImage && image != null, text, color,
-                    module.icon != null);
+            Shortcuts.save(activity, module.id, action, icon, useImage && image != null, text,
+                    color, module.icon != null);
             // Also refreshes a shortcut the launcher still remembers.
             shortcuts.updateShortcuts(List.of(info));
             if (existing != null) {

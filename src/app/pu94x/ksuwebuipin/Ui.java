@@ -67,31 +67,75 @@ final class Ui {
             mask.setCornerRadii(radii);
         }
 
+        void setSides(float left, float right) {
+            float[] radii = {left, left, right, right, right, right, left, left};
+            content.setCornerRadii(radii);
+            mask.setCornerRadii(radii);
+        }
+
         void setColor(int color) {
             content.setColor(color);
         }
     }
 
-    /**
-     * Springs the corners between rest and pressed radii (the M3 Expressive shape morph).
-     * The returned spring holds the pressed shape while at 1, for selected or expanded states.
-     */
-    @SuppressLint("ClickableViewAccessibility")
-    static Spring morphOnPress(View view, Surface surface,
+    /** Corners of a pressable surface, as a top and bottom pair or a left and right pair. */
+    static final class Morph {
+        /** Holds the pressed shape while at 1, for selected or expanded states. */
+        final Spring hold;
+        private final Surface surface;
+        private final float pressedTop;
+        private final float pressedBottom;
+        private final boolean sideways;
+        private float top;
+        private float bottom;
+        private float press;
+        private float held;
+
+        /** When sideways, "top" means the left corners and "bottom" the right ones. */
+        private Morph(Surface surface, float top, float bottom,
+                float pressedTop, float pressedBottom, boolean sideways) {
+            this.surface = surface;
+            this.sideways = sideways;
+            this.top = top;
+            this.bottom = bottom;
+            this.pressedTop = pressedTop;
+            this.pressedBottom = pressedBottom;
+            hold = Spring.fast(0f, p -> {
+                held = p;
+                apply();
+            });
+            apply();
+        }
+
+        /** Changes the resting radii. */
+        void rest(float newTop, float newBottom) {
+            top = newTop;
+            bottom = newBottom;
+            apply();
+        }
+
+        private void apply() {
+            float p = Math.max(press, held);
+            float first = Math.max(0f, top + (pressedTop - top) * p);
+            float second = Math.max(0f, bottom + (pressedBottom - bottom) * p);
+            if (sideways) surface.setSides(first, second);
+            else surface.setCorners(first, second);
+        }
+    }
+
+    /** Springs the corners between rest and pressed radii (the M3 Expressive shape morph). */
+    static Morph morphOnPress(View view, Surface surface,
             float top, float bottom, float pressedTop, float pressedBottom) {
-        surface.setCorners(top, bottom);
+        return press(view, new Morph(surface, top, bottom, pressedTop, pressedBottom, false),
+                surface);
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private static Morph press(View view, Morph morph, Surface surface) {
         view.setBackground(surface.drawable);
-        float[] press = {0f};
-        float[] hold = {0f};
-        Runnable apply = () -> {
-            float p = Math.max(press[0], hold[0]);
-            surface.setCorners(
-                    Math.max(0f, top + (pressedTop - top) * p),
-                    Math.max(0f, bottom + (pressedBottom - bottom) * p));
-        };
         Spring pressing = Spring.fast(0f, p -> {
-            press[0] = p;
-            apply.run();
+            morph.press = p;
+            morph.apply();
         });
         view.setOnTouchListener((v, event) -> {
             int action = event.getActionMasked();
@@ -102,10 +146,7 @@ final class Ui {
             }
             return false;
         });
-        return Spring.fast(0f, p -> {
-            hold[0] = p;
-            apply.run();
-        });
+        return morph;
     }
 
     /** Grows or collapses a section of a vertical layout; drive the result between 0 and 1. */
@@ -132,6 +173,32 @@ final class Ui {
     /** Pill button, optionally with a leading icon; squares off while pressed. */
     static TextView button(Context ctx, ThemeTokens t, String label, int iconRes,
             int background, int foreground, int heightDp) {
+        TextView btn = pill(ctx, label, iconRes, foreground, heightDp);
+        float full = ThemeTokens.dp(ctx, heightDp) / 2f;
+        float pressed = ThemeTokens.dp(ctx, 12);
+        morphOnPress(btn, new Surface(background, t.ripple), full, full, pressed, pressed);
+        return btn;
+    }
+
+    /**
+     * One half of a connected pair of 48dp buttons: round on the outside, tighter where the
+     * two halves meet, so they read as one control.
+     */
+    static TextView joinedButton(Context ctx, ThemeTokens t, String label, int iconRes,
+            int background, int foreground, boolean leading) {
+        TextView btn = pill(ctx, label, iconRes, foreground, 48);
+        float outer = ThemeTokens.dp(ctx, 24);
+        float inner = ThemeTokens.dp(ctx, 6);
+        float pressed = ThemeTokens.dp(ctx, 12);
+        Surface surface = new Surface(background, t.ripple);
+        press(btn, new Morph(surface, leading ? outer : inner, leading ? inner : outer,
+                pressed, pressed, true), surface);
+        return btn;
+    }
+
+    /** A button's content, without its background. */
+    private static TextView pill(Context ctx, String label, int iconRes, int foreground,
+            int heightDp) {
         TextView btn = text(ctx, label, heightDp >= 56 ? 16 : 14, 600, foreground);
         btn.setGravity(Gravity.CENTER);
         int height = ThemeTokens.dp(ctx, heightDp);
@@ -141,9 +208,6 @@ final class Ui {
         setLabel(btn, label, iconRes);
         btn.setClickable(true);
         btn.setFocusable(true);
-        float full = height / 2f;
-        float pressed = ThemeTokens.dp(ctx, 12);
-        morphOnPress(btn, new Surface(background, t.ripple), full, full, pressed, pressed);
         return btn;
     }
 
